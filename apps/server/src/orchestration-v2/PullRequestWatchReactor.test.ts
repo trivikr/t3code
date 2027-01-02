@@ -829,6 +829,43 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     { held: "a required status that trades places with an optional one", trades: true, reads: 2 },
     { held: "a commit status after a failed approval read", unread: true, reads: 3 },
     { held: "a commit status after a failed run lookup", unavailable: true, reads: 3 },
+    { held: "a workflow approval", approval: true, settled: true, reads: 1 },
+    { held: "a workflow approval beside a commit status", approval: true, reads: 1 },
+    {
+      held: "a workflow approval beside a run without jobs",
+      approval: true,
+      settled: true,
+      running: true,
+      reads: 3,
+    },
+    {
+      held: "a workflow approval beside unfinished check runs",
+      approval: true,
+      settled: true,
+      unfinished: true,
+      reads: 3,
+    },
+    {
+      held: "a workflow approval with unknown mergeability",
+      approval: true,
+      settled: true,
+      unmergeable: true,
+      reads: 3,
+    },
+    {
+      held: "a workflow approval after a failed approval read",
+      approval: true,
+      settled: true,
+      unread: true,
+      reads: 3,
+    },
+    {
+      held: "a workflow approval after a failed run lookup",
+      approval: true,
+      settled: true,
+      unavailable: true,
+      reads: 3,
+    },
   ])("reads the detail $reads times in 3 sweeps while $held is pending", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -894,7 +931,13 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
                 Effect.sync(() => ({
                   status: approved ? "approved" : traded ? "traded" : "held",
                   remarks: "",
-                  pendingStatuses: approved ? 0 : 1,
+                  pendingStatuses: approved
+                    ? 0
+                    : scenario.unfinished
+                      ? null
+                      : scenario.settled
+                        ? 0
+                        : 1,
                 })),
               detail: () =>
                 Effect.sync(() => {
@@ -907,10 +950,14 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
                     }),
                     headSha: "ad70160aaa",
                     ...(scenario.unavailable && { unfinishedRunsUnavailable: true as const }),
+                    ...(scenario.unmergeable && !approved && { mergeability: "unknown" as const }),
                     checks: [
                       check("lint", "success"),
                       {
-                        ...check("approval", approved || traded ? "success" : "pending"),
+                        ...check(
+                          "approval",
+                          approved || traded || scenario.settled ? "success" : "pending",
+                        ),
                         ...(scenario.trades && { required: true }),
                       },
                       ...(scenario.trades
@@ -918,6 +965,9 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
                         : []),
                       ...(scenario.running
                         ? [check("test", approved ? "success" : "pending")]
+                        : []),
+                      ...(scenario.approval
+                        ? [check("deploy", approved ? "success" : "action-required")]
                         : []),
                       ...(scenario.unread && !approved
                         ? [{ ...check("approvals", "action-required"), placeholder: true }]
@@ -957,7 +1007,10 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       yield* TestClock.adjust("2 minutes");
       yield* reactor.sweep;
       assert.strictEqual(reads, scenario.reads + 2);
-      assert.strictEqual(yield* lastWake, "#14: checks passed");
+      // An approval beside an unreadable one was told as awaiting, and its pass is not told again.
+      if (!(scenario.approval && scenario.unread)) {
+        assert.strictEqual(yield* lastWake, "#14: checks passed");
+      }
       yield* watch(false);
     }),
   );
